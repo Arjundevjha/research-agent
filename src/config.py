@@ -1,77 +1,91 @@
-"""
-Central LLM configuration.
+"""Central configuration for Research Agent (Groq + Local AI, zero Gemini)."""
 
-Supports two free providers:
-  1. Google AI Studio (recommended) — 1,500 free requests/day
-  2. OpenRouter free models — 50 requests/day (or 1,000 with $10 credit)
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
 
-Set your provider via the LLM_PROVIDER env var ("google" or "openrouter").
-"""
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-import os
-from crewai import LLM
-from dotenv import load_dotenv
-
-load_dotenv()
+BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-def get_llm() -> LLM:
-    """Return the shared LLM instance based on the configured provider."""
-    provider = os.getenv("LLM_PROVIDER", "google").lower()
+class Settings(BaseSettings):
+    """Runtime settings loaded from environment variables / .env."""
 
-    if provider == "google":
-        return _google_llm()
-    elif provider == "openrouter":
-        return _openrouter_llm()
-    else:
-        raise ValueError(
-            f"Unknown LLM_PROVIDER '{provider}'. Use 'google' or 'openrouter'."
-        )
-
-
-def _google_llm() -> LLM:
-    """Google AI Studio — free tier, 1,500 RPD, large context."""
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise EnvironmentError(
-            "GEMINI_API_KEY is missing. Get a free key at:\n"
-            "  https://aistudio.google.com/apikey\n"
-            "Then add it to your .env file."
-        )
-
-    model = os.getenv("GOOGLE_MODEL", "gemini/gemini-2.5-flash")
-
-    return LLM(
-        model=model,
-        api_key=api_key,
-        temperature=0.3,
-        max_retries=5,
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
     )
 
+    # Provider selection: "auto" (Groq if key set else Local), "groq", or "local"
+    llm_provider: Literal["auto", "groq", "local"] = Field(default="auto")
 
-def _openrouter_llm() -> LLM:
-    """OpenRouter free models — 50 RPD free, 1,000 with $10 credit."""
-    api_key = os.getenv("OPENROUTER_API_KEY")
-    if not api_key:
-        raise EnvironmentError(
-            "OPENROUTER_API_KEY is missing. Add it to your .env file."
-        )
+    @field_validator("llm_provider", mode="before")
+    @classmethod
+    def _normalize_legacy_provider(cls, value: object) -> str:
+        if not isinstance(value, str):
+            return "auto"
+        normalized = value.strip().lower()
+        if normalized in ("auto", "groq", "local"):
+            return normalized
+        return "auto"
 
-    # Free models ordered by current availability
-    free_models = [
-        "openrouter/google/gemma-4-31b-it:free",
-        "openrouter/openai/gpt-oss-120b:free",
-        "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
-        "openrouter/deepseek/deepseek-v4-flash:free",
-        "openrouter/minimax/minimax-m2.5:free",
-    ]
+    # Groq Cloud configuration
+    groq_api_key: str = Field(default="")
+    groq_fast_model: str = Field(default="llama-3.1-8b-instant")
+    groq_smart_model: str = Field(default="llama-3.3-70b-versatile")
+    groq_max_tpm: int = Field(default=12000, ge=1000)
+    groq_min_delay_sec: float = Field(default=0.25, ge=0.0)
 
-    model = os.getenv("FREE_MODEL", free_models[0])
+    # Local AI configuration (Ollama default; also works with LM Studio, llama.cpp, vLLM)
+    local_base_url: str = Field(default="http://localhost:11434/v1")
+    local_api_key: str = Field(default="ollama")
+    local_model: str = Field(default="")
 
-    return LLM(
-        model=model,
-        api_key=api_key,
-        base_url="https://openrouter.ai/api/v1",
-        temperature=0.3,
-        max_retries=5,
-    )
+    # Optional external search APIs (DuckDuckGo, Wikipedia, arXiv are always free & active)
+    tavily_api_key: str = Field(default="")
+    brave_api_key: str = Field(default="")
+    searxng_url: str = Field(default="")
+
+    # Storage and server paths
+    data_dir: str = Field(default="data")
+    outputs_dir: str = Field(default="outputs")
+    port: int = Field(default=8000, ge=1, le=65535)
+
+    @property
+    def data_path(self) -> Path:
+        p = Path(self.data_dir)
+        return p if p.is_absolute() else BASE_DIR / p
+
+    @property
+    def outputs_path(self) -> Path:
+        p = Path(self.outputs_dir)
+        return p if p.is_absolute() else BASE_DIR / p
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_path / "research.db"
+
+    @property
+    def has_groq_key(self) -> bool:
+        key = self.groq_api_key.strip()
+        return bool(key) and key != "your_groq_api_key_here"
+
+    def active_search_providers(self) -> list[str]:
+        """Return ordered list of currently enabled search backends."""
+        providers = ["duckduckgo", "wikipedia", "arxiv"]
+        if self.tavily_api_key.strip():
+            providers.append("tavily")
+        if self.brave_api_key.strip():
+            providers.append("brave")
+        if self.searxng_url.strip():
+            providers.append("searxng")
+        return providers
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached Settings instance."""
+    return Settings()
