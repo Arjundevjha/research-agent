@@ -1,15 +1,36 @@
 [project]
 name = "research-agent"
-version = "0.1.0"
-description = "Multi-agent research system with APA citations"
+version = "2.0.0"
+description = "Perplexity-grade multi-source research workbench powered by Groq and Local AI"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "crewai[google-genai]>=1.14.0",
-    "crewai-tools>=0.40.0",
-    "duckduckgo-search>=7.0.0",
+    "groq>=0.18.0",
+    "openai>=1.60.0",
+    "httpx>=0.28.0",
+    "trafilatura>=2.0.0",
     "beautifulsoup4>=4.12.0",
+    "duckduckgo-search>=7.0.0",
+    "pydantic-settings>=2.7.0",
     "python-dotenv>=1.2.1",
-    "fastapi>=0.137.0",
-    "uvicorn>=0.48.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+    "rich>=13.9.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "ruff>=0.9.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"

@@ -5,6 +5,8 @@ build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
+.ruff_cache/
 
 # Virtual environments
 .venv
@@ -12,8 +14,11 @@ wheels/
 # Environment secrets
 .env
 
-# Generated reports
+# Generated data, reports & graphify cache
+data/
 outputs/
+graphify-out/
+.superpowers/
 
 # macOS
 .DS_Store
