@@ -31,6 +31,7 @@ CURATED_GROQ_MODELS = [
 _OPEN_TAG = "<think>"
 _CLOSE_TAG = "</think>"
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+_NON_RETRYABLE_STATUS_CODES = {400, 401, 403, 404}
 
 
 class ThinkTagFilter:
@@ -251,8 +252,16 @@ class LLMClient:
                         except ValueError:
                             pass
                 await asyncio.sleep(retry_after)
-            except Exception:
-                if attempt == max_attempts - 1 or provider != "groq":
+            except Exception as exc:
+                status_code = getattr(exc, "status_code", None)
+                if status_code is None:
+                    resp = getattr(exc, "response", None)
+                    status_code = getattr(resp, "status_code", None)
+                if (
+                    status_code in _NON_RETRYABLE_STATUS_CODES
+                    or attempt == max_attempts - 1
+                    or provider != "groq"
+                ):
                     raise
                 await asyncio.sleep(backoff)
 
@@ -339,6 +348,7 @@ class LLMClient:
         tier: Literal["fast", "smart"] = "smart",
         temperature: float = 0.2,
         max_tokens: int = 2048,
+        metrics_out: dict[str, Any] | None = None,
     ) -> AsyncIterator[str]:
         resolved_provider = await self.resolve_provider(provider)
         resolved_model = await self.resolve_model(resolved_provider, model, tier=tier)
@@ -402,7 +412,7 @@ class LLMClient:
                 elapsed_seconds=elapsed,
             )
 
-        self.last_metrics = {
+        call_metrics = {
             "provider": resolved_provider,
             "model": resolved_model,
             "prompt_tokens": prompt_tokens,
@@ -410,6 +420,9 @@ class LLMClient:
             "duration_ms": int(elapsed * 1000),
             "tokens_per_second": round(completion_tokens / elapsed, 1),
         }
+        if metrics_out is not None:
+            metrics_out.update(call_metrics)
+        self.last_metrics = call_metrics
 
     async def check_providers(self) -> dict[str, Any]:
         """Return live availability and models for Groq and Local AI."""

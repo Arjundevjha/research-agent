@@ -62,7 +62,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", f"http://localhost:{cfg.port}"],
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            f"http://localhost:{cfg.port}",
+            f"http://127.0.0.1:{cfg.port}",
+        ],
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -114,9 +119,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     model=payload.model,
                 ):
                     yield _format_sse(ev.event, ev.data)
-            except Exception as exc:
+            except Exception:
                 logger.exception("Research stream error for thread %s", thread_id)
-                yield _format_sse("error", {"message": str(exc)})
+                yield _format_sse(
+                    "error",
+                    {"message": "An internal error occurred while processing your request."},
+                )
 
         return StreamingResponse(
             event_stream(),

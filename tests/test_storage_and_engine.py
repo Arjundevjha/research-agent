@@ -82,7 +82,7 @@ async def test_engine_quick_mode_streams_events_and_followups(tmp_path: Path):
     )
 
     async def fake_stream(messages, **kwargs):
-        llm.last_metrics = {
+        metrics = {
             "provider": "local",
             "model": "qwen3.5:4b",
             "prompt_tokens": 120,
@@ -90,6 +90,9 @@ async def test_engine_quick_mode_streams_events_and_followups(tmp_path: Path):
             "duration_ms": 500,
             "tokens_per_second": 48.0,
         }
+        if kwargs.get("metrics_out") is not None:
+            kwargs["metrics_out"].update(metrics)
+        llm.last_metrics = metrics
         yield "Solid-state cells hit "
         yield "500 Wh/kg [1]."
 
@@ -175,7 +178,7 @@ async def test_engine_deep_mode_runs_gap_analysis_and_saves_report(tmp_path: Pat
     )
 
     async def fake_stream(messages, **kwargs):
-        llm.last_metrics = {
+        metrics = {
             "provider": "local",
             "model": "qwen3.5:4b",
             "prompt_tokens": 300,
@@ -183,6 +186,9 @@ async def test_engine_deep_mode_runs_gap_analysis_and_saves_report(tmp_path: Pat
             "duration_ms": 1000,
             "tokens_per_second": 80.0,
         }
+        if kwargs.get("metrics_out") is not None:
+            kwargs["metrics_out"].update(metrics)
+        llm.last_metrics = metrics
         yield "# Fusion Energy 2026\n\nNet gain achieved [1]."
 
     llm.stream = fake_stream  # type: ignore[method-assign]
@@ -272,7 +278,7 @@ async def test_engine_handles_empty_search_gracefully(tmp_path: Path):
     llm.complete_json = AsyncMock(return_value={"queries": ["obscure query"], "use_arxiv": False})  # type: ignore[method-assign]
 
     async def fake_stream(messages, **kwargs):
-        llm.last_metrics = {
+        metrics = {
             "provider": "local",
             "model": "qwen3.5:4b",
             "prompt_tokens": 50,
@@ -280,6 +286,9 @@ async def test_engine_handles_empty_search_gracefully(tmp_path: Path):
             "duration_ms": 200,
             "tokens_per_second": 75.0,
         }
+        if kwargs.get("metrics_out") is not None:
+            kwargs["metrics_out"].update(metrics)
+        llm.last_metrics = metrics
         yield "No live web sources were returned for this query."
 
     llm.stream = fake_stream  # type: ignore[method-assign]
@@ -293,3 +302,65 @@ async def test_engine_handles_empty_search_gracefully(tmp_path: Path):
     assert events[-1].event == "done"
     sources_events = [e for e in events if e.event == "sources"]
     assert sources_events[0].data["sources"] == []
+
+
+def test_thread_store_enables_wal_and_busy_timeout(tmp_path: Path):
+    store = ThreadStore(tmp_path / "wal.db")
+    with store._connect() as conn:
+        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        busy_timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    assert str(journal_mode).lower() == "wal"
+    assert int(busy_timeout) == 5000
+
+
+async def test_engine_reading_stage_uses_max_pages(tmp_path: Path):
+    settings = Settings(
+        _env_file=None,
+        llm_provider="local",
+        local_model="qwen3.5:4b",
+        data_dir=str(tmp_path / "data"),
+        outputs_dir=str(tmp_path / "outputs"),
+    )
+    store = ThreadStore(settings.db_path)
+    thread = store.create_thread("Counts")
+
+    llm = LLMClient(settings)
+    llm.complete_json = AsyncMock(  # type: ignore[method-assign]
+        return_value={"queries": ["q"], "use_arxiv": False, "followups": [], "gap_queries": []}
+    )
+
+    async def fake_stream(messages, **kwargs):
+        if kwargs.get("metrics_out") is not None:
+            kwargs["metrics_out"].update({"provider": "local", "model": "qwen3.5:4b"})
+        yield "Answer."
+
+    llm.stream = fake_stream  # type: ignore[method-assign]
+
+    raw_10 = [
+        SearchResult(
+            title=f"Item {i}",
+            url=f"https://example.com/{i}",
+            domain="example.com",
+            snippet="snip",
+            provider="duckduckgo",
+        )
+        for i in range(10)
+    ]
+    search = SearchOrchestrator(settings)
+    search.search = AsyncMock(return_value=raw_10)  # type: ignore[method-assign]
+    extractor = PageExtractor()
+    extractor.extract_all = AsyncMock(return_value=[])  # type: ignore[method-assign]
+
+    engine = ResearchEngine(settings, llm, search, extractor, store)
+
+    quick_events = [ev async for ev in engine.run(thread["id"], "quick test", mode="quick")]
+    quick_reading = next(
+        e for e in quick_events if e.event == "stage" and e.data.get("step") == "reading"
+    )
+    assert quick_reading.data["detail"] == "Reading 5 sources"
+
+    deep_events = [ev async for ev in engine.run(thread["id"], "deep test", mode="deep")]
+    deep_reading = next(
+        e for e in deep_events if e.event == "stage" and e.data.get("step") == "reading"
+    )
+    assert deep_reading.data["detail"] == "Reading 8 sources"

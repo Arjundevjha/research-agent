@@ -1,5 +1,6 @@
 """Tests for unified async Groq + Local AI LLM client and <think> stream filter."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -155,3 +156,81 @@ async def test_stream_strips_think_tags_and_records_metrics():
     assert client.last_metrics["provider"] == "local"
     assert client.last_metrics["model"] == "qwen3.5:4b"
     assert client.last_metrics["completion_tokens"] > 0
+
+
+async def test_stream_concurrent_metrics_isolated():
+    settings = Settings(
+        _env_file=None,
+        llm_provider="local",
+        local_model="model-a",
+    )
+    client = LLMClient(settings)
+
+    async def fake_create(*, model, **kwargs):
+        async def gen():
+            if model == "model-a":
+                await asyncio.sleep(0.01)
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="Alpha"))],
+                    usage=SimpleNamespace(prompt_tokens=10, completion_tokens=11),
+                )
+            else:
+                await asyncio.sleep(0.03)
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="Beta"))],
+                    usage=SimpleNamespace(prompt_tokens=20, completion_tokens=22),
+                )
+
+        return gen()
+
+    client._local_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create))
+    )
+
+    metrics_a: dict = {}
+    metrics_b: dict = {}
+
+    async def consume(model_name: str, out: dict) -> str:
+        parts = [
+            tok
+            async for tok in client.stream(
+                [{"role": "user", "content": model_name}],
+                provider="local",
+                model=model_name,
+                metrics_out=out,
+            )
+        ]
+        return "".join(parts)
+
+    res_a, res_b = await asyncio.gather(
+        consume("model-a", metrics_a),
+        consume("model-b", metrics_b),
+    )
+    assert res_a == "Alpha"
+    assert res_b == "Beta"
+    assert metrics_a["model"] == "model-a"
+    assert metrics_a["completion_tokens"] == 11
+    assert metrics_b["model"] == "model-b"
+    assert metrics_b["completion_tokens"] == 22
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 404])
+async def test_call_with_retry_does_not_retry_non_transient_http_errors(status_code: int):
+    settings = Settings(_env_file=None, groq_api_key="gsk_test", groq_min_delay_sec=0.0)
+    client = LLMClient(settings)
+    calls = 0
+
+    class FakeStatusError(Exception):
+        def __init__(self, code: int) -> None:
+            super().__init__(f"HTTP {code}")
+            self.status_code = code
+
+    async def failing_fn():
+        nonlocal calls
+        calls += 1
+        raise FakeStatusError(status_code)
+
+    with pytest.raises(FakeStatusError):
+        await client._call_with_retry(failing_fn, provider="groq", estimated_tokens=64)
+
+    assert calls == 1

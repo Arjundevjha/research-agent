@@ -85,31 +85,42 @@ async def _run_query(
     report_filename: str | None = None
 
     started_stream = False
-    async for ev in engine.run(
-        thread["id"],
-        query,
-        mode=mode,
-        provider=provider,
-        model=model,
-    ):
-        if ev.event == "stage" and not started_stream:
-            console.print(f"[dim]• {ev.data.get('detail', '')}[/dim]")
-        elif ev.event == "sources":
-            sources = ev.data.get("sources", [])
-        elif ev.event == "token":
-            if not started_stream:
-                console.print()
-                started_stream = True
-            console.print(ev.data.get("text", ""), end="", markup=False, highlight=False)
-        elif ev.event == "followups":
-            followups = ev.data.get("questions", [])
-        elif ev.event == "metrics":
-            metrics = ev.data
-        elif ev.event == "done":
-            report_filename = ev.data.get("report_filename")
-        elif ev.event == "error":
-            console.print(f"\n[red]Error:[/red] {ev.data.get('message')}")
-            return 1
+    completed = False
+    try:
+        async for ev in engine.run(
+            thread["id"],
+            query,
+            mode=mode,
+            provider=provider,
+            model=model,
+        ):
+            if ev.event == "stage" and not started_stream:
+                console.print(f"[dim]• {ev.data.get('detail', '')}[/dim]")
+            elif ev.event == "sources":
+                sources = ev.data.get("sources", [])
+            elif ev.event == "token":
+                if not started_stream:
+                    console.print()
+                    started_stream = True
+                console.print(ev.data.get("text", ""), end="", markup=False, highlight=False)
+            elif ev.event == "followups":
+                followups = ev.data.get("questions", [])
+            elif ev.event == "metrics":
+                metrics = ev.data
+            elif ev.event == "done":
+                report_filename = ev.data.get("report_filename")
+                completed = True
+            elif ev.event == "error":
+                console.print(f"\n[red]Error:[/red] {ev.data.get('message')}")
+                return 1
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"\n[red]Error:[/red] {exc}")
+        return 1
+    finally:
+        if not completed:
+            saved = store.get_thread(thread["id"])
+            if saved is not None and not saved["turns"]:
+                store.delete_thread(thread["id"])
 
     console.print("\n")
     if sources:

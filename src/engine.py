@@ -251,12 +251,12 @@ class ResearchEngine:
         )
 
         # 3. Extraction
-        yield ResearchEvent(
-            "stage",
-            {"step": "reading", "detail": f"Reading {min(len(raw_results), 6)} sources"},
-        )
         char_budget = 2200 if mode == "deep" else 1200
         max_pages = 8 if mode == "deep" else 5
+        yield ResearchEvent(
+            "stage",
+            {"step": "reading", "detail": f"Reading {min(len(raw_results), max_pages)} sources"},
+        )
         sources = await self.extractor.extract_all(
             raw_results, max_pages=max_pages, max_chars=char_budget
         )
@@ -306,6 +306,7 @@ class ResearchEngine:
         ]
 
         answer_chunks: list[str] = []
+        stream_metrics: dict[str, Any] = {}
         async for token in self.llm.stream(
             messages,
             provider=resolved_provider,
@@ -313,12 +314,12 @@ class ResearchEngine:
             tier="smart",
             temperature=0.2,
             max_tokens=3600 if mode == "deep" else 1600,
+            metrics_out=stream_metrics,
         ):
             answer_chunks.append(token)
             yield ResearchEvent("token", {"text": token})
 
         full_answer = "".join(answer_chunks).strip()
-        stream_metrics = dict(self.llm.last_metrics)
 
         # 6. Follow-up questions
         followups = await self._generate_followups(

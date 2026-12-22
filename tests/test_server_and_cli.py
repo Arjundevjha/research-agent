@@ -2,12 +2,14 @@
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
-from src.cli import run_doctor
+from src.cli import _run_query, run_doctor
 from src.config import Settings
-from src.engine import ResearchEvent
+from src.engine import ResearchEngine, ResearchEvent
 from src.server import create_app
+from src.storage import ThreadStore
 
 
 def test_server_health_providers_threads_and_sse(tmp_path: Path):
@@ -105,3 +107,65 @@ async def test_cli_doctor_runs_cleanly(tmp_path: Path):
     assert "groq" in report
     assert "local" in report
     assert "search_providers" in report
+
+
+def test_server_sanitizes_sse_errors_and_allows_127_cors(tmp_path: Path):
+    settings = Settings(
+        _env_file=None,
+        llm_provider="local",
+        local_model="qwen3.5:4b",
+        port=8765,
+        data_dir=str(tmp_path / "data"),
+        outputs_dir=str(tmp_path / "outputs"),
+    )
+    app = create_app(settings)
+
+    async def failing_run(thread_id: str, query: str, **kwargs):
+        raise RuntimeError("/Users/secret/internal_key.pem exploded")
+        yield  # pragma: no cover
+
+    app.state.engine.run = failing_run
+    client = TestClient(app)
+
+    cors_resp = client.options(
+        "/api/health",
+        headers={
+            "Origin": "http://127.0.0.1:8765",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert cors_resp.headers.get("access-control-allow-origin") == "http://127.0.0.1:8765"
+
+    tid = client.post("/api/threads", json={"title": "Err Test"}).json()["id"]
+    resp = client.post(
+        f"/api/threads/{tid}/ask",
+        json={"query": "trigger error", "mode": "quick", "provider": "local"},
+    )
+    assert resp.status_code == 200
+    assert "event: error" in resp.text
+    assert "/Users/secret" not in resp.text
+    assert "internal_key.pem" not in resp.text
+
+
+async def test_cli_run_query_deletes_orphan_thread_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    settings = Settings(
+        _env_file=None,
+        llm_provider="local",
+        local_model="qwen3.5:4b",
+        data_dir=str(tmp_path / "data"),
+        outputs_dir=str(tmp_path / "outputs"),
+    )
+
+    async def failing_run(self, thread_id: str, query: str, **kwargs):
+        raise RuntimeError("Immediate startup failure")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr("src.cli.get_settings", lambda: settings)
+    monkeypatch.setattr(ResearchEngine, "run", failing_run)
+
+    rc = await _run_query("failing query", mode="quick", provider="local", model=None)
+    assert rc == 1
+    store = ThreadStore(settings.db_path)
+    assert store.list_threads() == []

@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import socket
 from dataclasses import asdict, dataclass
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 import trafilatura
@@ -19,6 +20,7 @@ logger = logging.getLogger(__name__)
 _BLOCKED_HOSTS = {"localhost", "localhost.localdomain", "0.0.0.0"}
 _BLOCKED_SUFFIXES = (".local", ".internal", ".localhost")
 _MAX_BODY_BYTES = 2 * 1024 * 1024
+_MAX_REDIRECTS = 5
 _USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
@@ -43,6 +45,20 @@ class SourceDocument:
         return asdict(self)
 
 
+def _is_safe_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True only if an IP address is publicly routable."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _is_safe_ip(ip.ipv4_mapped)
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
 def is_safe_url(url: str) -> bool:
     """Reject non-HTTP(S) schemes and localhost/private/link-local IP targets (SSRF guard)."""
     try:
@@ -59,18 +75,27 @@ def is_safe_url(url: str) -> bool:
 
     try:
         ip = ipaddress.ip_address(host)
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            return False
+        return _is_safe_ip(ip)
     except ValueError:
         # Hostname, not an IP literal; require at least one dot (public FQDN)
         if "." not in host:
+            return False
+
+    try:
+        addr_infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+
+    if not addr_infos:
+        return False
+
+    for info in addr_infos:
+        sockaddr = info[4]
+        try:
+            resolved_ip = ipaddress.ip_address(sockaddr[0])
+        except ValueError:
+            return False
+        if not _is_safe_ip(resolved_ip):
             return False
 
     return True
@@ -130,20 +155,44 @@ class PageExtractor:
         result: SearchResult,
         max_chars: int,
     ) -> tuple[str, str | None, str | None, str | None]:
+        current_url = result.url
         try:
-            resp = await http.get(result.url)
-            if not is_safe_url(str(resp.url)):
-                return result.snippet, None, None, None
-            if resp.status_code != 200:
-                return result.snippet, None, None, None
-            content_type = resp.headers.get("content-type", "").lower()
-            if "html" not in content_type and "text/plain" not in content_type:
-                return result.snippet, None, None, None
-            html = resp.text[:_MAX_BODY_BYTES]
-            text, title, author, pub_date = await asyncio.to_thread(
-                _extract_html_text, html, max_chars
-            )
-            return (text or result.snippet), title, author, pub_date
+            for _ in range(_MAX_REDIRECTS + 1):
+                if not await asyncio.to_thread(is_safe_url, current_url):
+                    return result.snippet, None, None, None
+
+                async with http.stream("GET", current_url) as resp:
+                    if resp.is_redirect and "location" in resp.headers:
+                        next_url = urljoin(current_url, resp.headers["location"])
+                        if not await asyncio.to_thread(is_safe_url, next_url):
+                            return result.snippet, None, None, None
+                        current_url = next_url
+                        continue
+
+                    if resp.status_code != 200:
+                        return result.snippet, None, None, None
+
+                    content_type = resp.headers.get("content-type", "").lower()
+                    if "html" not in content_type and "text/plain" not in content_type:
+                        return result.snippet, None, None, None
+
+                    body = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        remaining = _MAX_BODY_BYTES - len(body)
+                        if remaining <= 0:
+                            break
+                        body.extend(chunk[:remaining])
+                        if len(body) >= _MAX_BODY_BYTES:
+                            break
+
+                    encoding = resp.encoding or "utf-8"
+                    html = body.decode(encoding, errors="replace")
+                    text, title, author, pub_date = await asyncio.to_thread(
+                        _extract_html_text, html, max_chars
+                    )
+                    return (text or result.snippet), title, author, pub_date
+
+            return result.snippet, None, None, None
         except (httpx.HTTPError, ValueError) as exc:
             logger.debug("Fetch failed for %s: %s", result.url, exc)
             return result.snippet, None, None, None
@@ -157,13 +206,18 @@ class PageExtractor:
     ) -> list[SourceDocument]:
         """Extract clean excerpts concurrently for safe URLs, falling back to snippets."""
         char_budget = max_chars or self.max_chars
-        safe_results = [r for r in results if is_safe_url(r.url)][:max_pages]
+        safety_checks = await asyncio.gather(
+            *(asyncio.to_thread(is_safe_url, r.url) for r in results)
+        )
+        safe_results = [
+            r for r, safe in zip(results, safety_checks, strict=False) if safe
+        ][:max_pages]
         if not safe_results:
             return []
 
         async with httpx.AsyncClient(
             timeout=self.timeout,
-            follow_redirects=True,
+            follow_redirects=False,
             headers={"User-Agent": _USER_AGENT},
         ) as http:
             fetched = await asyncio.gather(
