@@ -33,15 +33,17 @@ export function SourceDrawer({ source, onClose }: SourceDrawerProps) {
 
         <div className="drawer-excerpt">{source.excerpt || source.snippet}</div>
 
-        <a
-          href={source.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="drawer-link"
-        >
-          <span>Open Original Source</span>
-          <ExternalLink size={14} />
-        </a>
+        {/^https?:\/\//i.test(source.url) && (
+          <a
+            href={source.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="drawer-link"
+          >
+            <span>Open Original Source</span>
+            <ExternalLink size={14} />
+          </a>
+        )}
       </div>
     </div>
   );

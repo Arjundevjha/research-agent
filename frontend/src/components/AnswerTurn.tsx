@@ -89,9 +89,13 @@ export function AnswerTurn({
 
   const handleCopy = async () => {
     if (!answer) return;
-    await navigator.clipboard.writeText(answer);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(answer);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch (err) {
+      console.error('Failed to copy answer:', err);
+    }
   };
 
   return (

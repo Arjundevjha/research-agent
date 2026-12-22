@@ -44,6 +44,7 @@ export default function App() {
   const [activeThread, setActiveThread] = useState<ThreadDetail | null>(null);
   const [composerText, setComposerText] = useState('');
   const [streaming, setStreaming] = useState<StreamingTurnState | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [selectedSource, setSelectedSource] = useState<SourceItem | null>(null);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
 
@@ -94,6 +95,7 @@ export default function App() {
   const handleSelectThread = async (threadId: string) => {
     abortRef.current?.abort();
     setStreaming(null);
+    setSubmitError(null);
     try {
       const detail = await getThread(threadId);
       setActiveThread(detail);
@@ -117,6 +119,7 @@ export default function App() {
   const handleNewThread = () => {
     abortRef.current?.abort();
     setStreaming(null);
+    setSubmitError(null);
     setActiveThread(null);
     setComposerText('');
     setMobileRailOpen(false);
@@ -124,14 +127,20 @@ export default function App() {
 
   const submitQuery = async (rawQuery: string) => {
     const query = rawQuery.trim();
-    if (!query || streaming) return;
+    if (!query || (streaming && !streaming.error)) return;
 
+    setSubmitError(null);
     let thread = activeThread;
     if (!thread) {
-      const created = await createThread(query.slice(0, 90));
-      thread = { ...created, turns: [] };
-      setActiveThread(thread);
-      refreshThreads(searchQuery);
+      try {
+        const created = await createThread(query.slice(0, 90));
+        thread = { ...created, turns: [] };
+        setActiveThread(thread);
+        refreshThreads(searchQuery);
+      } catch (err) {
+        setSubmitError((err as Error).message || 'Failed to create thread');
+        return;
+      }
     }
 
     const threadId = thread.id;
@@ -174,10 +183,18 @@ export default function App() {
           onError: (message) =>
             setStreaming((prev) => (prev ? { ...prev, error: message } : prev)),
           onDone: async () => {
-            const updated = await getThread(threadId);
-            setActiveThread(updated);
-            setStreaming(null);
-            refreshThreads(searchQuery);
+            try {
+              const updated = await getThread(threadId);
+              setActiveThread(updated);
+              setStreaming(null);
+              refreshThreads(searchQuery);
+            } catch (err) {
+              setStreaming((prev) =>
+                prev
+                  ? { ...prev, error: (err as Error).message || 'Failed to refresh thread' }
+                  : null,
+              );
+            }
           },
         },
         controller.signal,
@@ -237,6 +254,7 @@ export default function App() {
           {showHome ? (
             <div className="home-wrap">
               <h2 className="home-heading">Where should we look?</h2>
+              {submitError && <div className="error-box">{submitError}</div>}
               <Composer
                 value={composerText}
                 onChange={setComposerText}

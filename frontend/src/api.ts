@@ -51,7 +51,11 @@ export interface StreamCallbacks {
   onToken?: (text: string) => void;
   onFollowups?: (questions: string[]) => void;
   onMetrics?: (metrics: ResearchMetrics) => void;
-  onDone?: (payload: { thread_id: string; turn_id: string; report_filename?: string | null }) => void;
+  onDone?: (payload: {
+    thread_id: string;
+    turn_id: string;
+    report_filename?: string | null;
+  }) => void | Promise<void>;
   onError?: (message: string) => void;
 }
 
@@ -89,7 +93,7 @@ export async function streamAsk(
   const decoder = new TextDecoder();
   let buffer = '';
 
-  const dispatchFrame = (rawFrame: string) => {
+  const dispatchFrame = async (rawFrame: string) => {
     const lines = rawFrame.split('\n');
     let eventName = 'message';
     const dataLines: string[] = [];
@@ -130,7 +134,7 @@ export async function streamAsk(
         callbacks.onMetrics?.(parsed as unknown as ResearchMetrics);
         break;
       case 'done':
-        callbacks.onDone?.(
+        await callbacks.onDone?.(
           parsed as { thread_id: string; turn_id: string; report_filename?: string | null },
         );
         break;
@@ -149,12 +153,12 @@ export async function streamAsk(
     while (sep !== -1) {
       const frame = buffer.slice(0, sep).trim();
       buffer = buffer.slice(sep + 2);
-      if (frame) dispatchFrame(frame);
+      if (frame) await dispatchFrame(frame);
       sep = buffer.indexOf('\n\n');
     }
   }
 
   if (buffer.trim()) {
-    dispatchFrame(buffer.trim());
+    await dispatchFrame(buffer.trim());
   }
 }
