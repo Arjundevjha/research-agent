@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "path": "~/dotfiles/skills/library",
+      "include_only": [
+        "python-pro",
+        "python-testing-best-practices",
+        "fastapi-expert",
+        "literature_search_arxiv",
+        "literature_search_openalex",
+        "paper_finder",
+        "paper_processing",
+        "citation_checker",
+        "docx",
+        "cli-developer"
+      ]
+    }
+  ]
+}
