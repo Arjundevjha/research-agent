@@ -1,5 +1,7 @@
 # Research Agent
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 A fast, Perplexity-style web & academic research workbench and CLI powered by **Groq** and **Local AI** (Ollama, LM Studio, `llama.cpp`, vLLM) — with zero Gemini dependencies.
 
 ## Features
