@@ -3,6 +3,8 @@ name = "research-agent"
 version = "2.0.0"
 description = "Perplexity-grade multi-source research workbench powered by Groq and Local AI"
 readme = "README.md"
+license = "LicenseRef-MITNC-1.1"
+license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
     "groq>=0.18.0",
